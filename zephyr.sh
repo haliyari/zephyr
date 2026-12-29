@@ -213,9 +213,10 @@ do_install() {
 
   if curl -fsSL "${sha_url}" -o "${sha_path}" 2>/dev/null; then
     info "Verifying SHA-256 checksum..."
-    (cd "${TMP_DIR}" && verify_checksum "${archive_name}" "${archive_name}.sha256") || {
-      warn "Checksum mismatch or check skipped. Proceeding..."
-    }
+    if ! (cd "${TMP_DIR}" && verify_checksum "${archive_name}" "${archive_name}.sha256"); then
+      error "SHA-256 checksum verification failed for ${archive_name}. Aborting installation."
+      exit 1
+    fi
   fi
 
   info "Extracting ${BIN_NAME}..."

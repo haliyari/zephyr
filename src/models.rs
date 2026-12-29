@@ -53,3 +53,17 @@ pub fn country_to_flag(code: &str) -> String {
     let c2 = std::char::from_u32(0x1F1E6 + (chars[1] as u32 - 'A' as u32)).unwrap_or('🌐');
     format!("{}{}", c1, c2)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_country_to_flag() {
+        assert_eq!(country_to_flag("jp"), "🇯🇵");
+        assert_eq!(country_to_flag("US"), "🇺🇸");
+        assert_eq!(country_to_flag("??"), "🌐");
+        assert_eq!(country_to_flag(""), "🌐");
+        assert_eq!(country_to_flag("USA"), "🌐");
+    }
+}

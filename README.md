@@ -78,6 +78,10 @@ zephyr connect
 # 4. Connect to a specific country or custom endpoint
 zephyr check --country JP
 zephyr connect public-vpn-257.opengw.net:443
+
+# 5. Chain through an upstream SOCKS5 or HTTP proxy (supports auth)
+zephyr connect --auto --upstream "socks5://user:pass@127.0.0.1:1080"
+zephyr check --limit 10 --upstream "http://user:pass@proxy.example.com:8080"
 ```
 
 ---

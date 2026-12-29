@@ -111,9 +111,20 @@ zephyr check --limit 10
 zephyr connect --auto
 ```
 
-### ۳. انتخاب دستی و تعاملی
+### ۳. انتخاب دستی و امکانات کامل MS-SSTP (`EAP-TLS`، `EAP-MSCHAPv2`، `MS-CHAPv2`، `CHAP-MD5`، `PAP`، سافت‌اتر `--hub`، سازگار با `accel-ppp`، DNS داخل تونل، اتصال مجدد خودکار)
 ```bash
 zephyr connect
+zephyr connect vpn.example.com:443 --hub VPN --username myuser --password mypass --auth eap --verify-cert
+zephyr connect vpn.example.com:443 --auth eap-tls --client-cert client.pem --client-key client.key --ca-cert ca.pem
+ZEPHYR_PASSWORD=mypass zephyr connect 1.2.3.4:443 --sni cdn.example.com --http-host vpn.example.com --dns 1.1.1.1 --reconnect 5
+```
+
+### ۴. اتصال از طریق پراکسی بالادستی (`--upstream` / `-u`)
+مسیریابی دریافت لیست سرورها، بررسی دسترسی و تونل MS-SSTP از طریق پراکسی بالادستی (`socks5://`، `socks5h://` یا `http://` با پشتیبانی از نام کاربری و رمز عبور):
+```bash
+zephyr connect --auto --upstream "socks5://user:pass@185.121.131.11:443"
+zephyr check --limit 10 --upstream "socks5h://127.0.0.1:1080"
+zephyr connect --upstream "http://user:pass@127.0.0.1:8080"
 ```
 
 ---

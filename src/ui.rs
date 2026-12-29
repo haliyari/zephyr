@@ -1,7 +1,8 @@
-use std::collections::HashMap;
-use std::io::{self, Write};
 use crate::checker::ReachabilityResult;
 use crate::models::SSTPServer;
+use crate::upstream::UpstreamProxy;
+use std::collections::HashMap;
+use std::io::{self, Write};
 
 #[allow(dead_code)]
 pub mod color {
@@ -19,102 +20,83 @@ pub mod color {
 
 use color::*;
 
-pub fn print_banner() {
-    let banner = r#"
-  ______ _____ ____  _   ___     ______  
- |__  / | ____|  _ \| | | \ \   / /  _ \ 
-   / /  |  _| | |_) | |_| |\ \ / /| |_) |
-  / /_  | |___|  __/|  _  | \ V / |  _ < 
- /____| |_____|_|   |_| |_|  \_/  |_| \_\
-"#;
-    println!("{}{}{}", CYAN, banner, RESET);
-    println!(
-        "{}Zephyr — Pure Userspace MS-SSTP Client & Dual SOCKS5/HTTP Proxy{}\n",
-        DIM, RESET
-    );
-}
-
 pub fn print_server_table(
     servers: &[SSTPServer],
     reachability: Option<&HashMap<String, ReachabilityResult>>,
     limit: usize,
 ) {
+    if servers.is_empty() {
+        println!("{}No servers found.{}", DIM, RESET);
+        return;
+    }
+
     let count = if limit > 0 && limit < servers.len() {
         limit
     } else {
         servers.len()
     };
 
-    println!(
-        "{}MS-SSTP Servers (showing {} of {}):{}\n",
-        BOLD,
-        count,
-        servers.len(),
-        RESET
-    );
-
     let has_reach = reachability.is_some();
+    let rule = "─".repeat(if has_reach { 96 } else { 92 });
 
+    println!();
     if has_reach {
         println!(
-            "{:<4} {:<19} {:<35} {:<6} {:<15} {:<8} {:<10}",
-            "#", "Country", "Endpoint / Host", "Port", "Reachability", "RTT", "Speed"
+            "{}{:>2}  {:<17} {:<32} {:<5}  {:<10} {:>7}  {:>11}{}",
+            BOLD, "#", "Country", "Host", "Port", "Status", "RTT", "Speed", RESET
         );
     } else {
         println!(
-            "{:<4} {:<19} {:<35} {:<6} {:<10} {:<10} {:<10}",
-            "#", "Country", "Endpoint / Host", "Port", "Ping", "Speed", "Users"
+            "{}{:>2}  {:<17} {:<32} {:<5}  {:>7}  {:>11}  {:>6}{}",
+            BOLD, "#", "Country", "Host", "Port", "Ping", "Speed", "Users", RESET
         );
     }
+    println!("{}{}{}", DIM, rule, RESET);
 
-    println!("{}", "─".repeat(110));
+    let mut reachable_count = 0usize;
 
     for (i, s) in servers.iter().take(count).enumerate() {
-        let flag = s.flag();
-        let country_disp = if s.country_long.len() > 14 {
-            format!("{}{}…", flag, &s.country_long[..13])
-        } else {
-            format!("{} {}", flag, s.country_long)
-        };
-
-        let host_disp = if s.ddns_hostname.len() > 33 {
-            format!("{}…", &s.ddns_hostname[..32])
-        } else {
-            s.ddns_hostname.clone()
-        };
+        let country_name = truncate_chars(&s.country_long, 14);
+        let host_disp = truncate_chars(s.endpoint(), 32);
 
         if let Some(reach_map) = reachability {
-            let (reach_badge, rtt_str) = if let Some(r) = reach_map.get(&s.target()) {
-                let badge = if r.reachable {
-                    format!("{}{}{}", GREEN, r.badge(), RESET)
+            let (badge_colored, rtt_str) = if let Some(r) = reach_map.get(&s.target()) {
+                if r.reachable {
+                    reachable_count += 1;
+                    (
+                        format!("{}{:<10}{}", GREEN, r.badge(), RESET),
+                        format!("{} ms", r.rtt_ms),
+                    )
                 } else {
-                    format!("{}{}{}", RED, r.badge(), RESET)
-                };
-                let rtt = if r.reachable {
-                    format!("{} ms", r.rtt_ms)
-                } else {
-                    "timeout".to_string()
-                };
-                (badge, rtt)
+                    (
+                        format!("{}{:<10}{}", RED, r.badge(), RESET),
+                        "-".to_string(),
+                    )
+                }
             } else {
-                (format!("{}? untested{}", DIM, RESET), "-".to_string())
+                (
+                    format!("{}{:<10}{}", DIM, "untested", RESET),
+                    "-".to_string(),
+                )
             };
 
             println!(
-                "{:>2}  {:<19} {:<35} {:<6} {:<31} {:<8} {:>10}",
+                "{:>2}  {} {:<14} {:<32} {:<5}  {} {:>7}  {:>11}",
                 i + 1,
-                country_disp,
+                s.flag(),
+                country_name,
                 host_disp,
                 s.port,
-                reach_badge,
+                badge_colored,
                 rtt_str,
                 s.speed_formatted()
             );
         } else {
             println!(
-                "{:>2}  {:<19} {:<35} {:<6} {:>6} ms {:>10} {:>8}",
+                "{:>2}  {} {:<14} {:<32} {:<5}  {:>4} ms  {:>11}  {:>6}",
                 i + 1,
-                country_disp,
+                s.flag(),
+                country_name,
                 host_disp,
                 s.port,
                 s.ping_ms,
@@ -124,41 +106,99 @@ pub fn print_server_table(
         }
     }
 
-    println!("{}", "─".repeat(110));
+    println!("{}{}{}", DIM, rule, RESET);
+    if has_reach {
+        println!(
+            "{}Showing {} of {} ({} reachable){}",
+            DIM, count, servers.len(), reachable_count, RESET
+        );
+    } else {
+        println!("{}Showing {} of {}{}", DIM, count, servers.len(), RESET);
+    }
 }
 
-pub fn print_connection_card(server: &SSTPServer, proxy_listen: &str, assigned_ip: &str) {
+pub struct ConnectionCardInfo<'a> {
+    pub server: &'a SSTPServer,
+    pub dial_target: &'a str,
+    pub proxy_listen: &'a str,
+    pub assigned_ip: [u8; 4],
+    pub dns1: [u8; 4],
+    pub dns2: [u8; 4],
+    pub mtu: u16,
+    pub auth_method: &'a str,
+    pub tls_info: Option<&'a str>,
+    pub reconnect: u32,
+    pub reconnect_delay: u64,
+    pub upstream: Option<&'a UpstreamProxy>,
+}
+
+fn fmt_ipv4(ip: [u8; 4]) -> String {
+    format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])
+}
+
+pub fn print_connection_card(info: &ConnectionCardInfo<'_>) {
+    println!("\n{}✓ Connected{}", GREEN, RESET);
     println!(
-        "\n{}✔ Userspace MS-SSTP Tunnel Established!{}",
-        GREEN, RESET
+        "  {}Server{}     {} {} ({}:{})",
+        DIM,
+        RESET,
+        info.server.flag(),
+        info.server.country_long,
+        info.server.endpoint(),
+        info.server.port
     );
-    println!("═════════════════════════════════════════════════════════════════");
+    if info.dial_target != info.server.endpoint() {
+        println!(
+            "  {}Endpoint{}   {}:{}",
+            DIM, RESET, info.dial_target, info.server.port
+        );
+    }
+    if let Some(up) = info.upstream {
+        println!("  {}Upstream{}   {}", DIM, RESET, up.redacted_display());
+    }
+    if let Some(tls) = info.tls_info {
+        println!("  {}TLS{}        {}", DIM, RESET, tls);
+    }
     println!(
-        " Remote Server:  {} {} ({}:{})",
-        server.flag(),
-        server.country_long,
-        server.ip,
-        server.port
+        "  {}Tunnel{}     {} {}(MTU {}, {}){}",
+        DIM,
+        RESET,
+        fmt_ipv4(info.assigned_ip),
+        DIM,
+        info.mtu,
+        info.auth_method,
+        RESET
     );
-    println!(" Direct IP:      {}:{}", server.ip, server.port);
-    println!(" Assigned IP:    {}", assigned_ip);
-    println!(" Local Proxy:    {} [Dual SOCKS5 & HTTP]", proxy_listen);
-    println!(" Environment:    100% Userspace (No sudo, No OS VPN configs modified)");
-    println!("═════════════════════════════════════════════════════════════════");
-    println!("Configure your apps (Browser, Telegram, etc.):");
-    println!("  • SOCKS5 Proxy:  {}", proxy_listen);
-    println!("  • HTTP Proxy:    http://{}", proxy_listen);
+    let dns_list: Vec<String> = [info.dns1, info.dns2]
+        .into_iter()
+        .filter(|ip| *ip != [0, 0, 0, 0])
+        .map(fmt_ipv4)
+        .collect();
+    let dns_display = if dns_list.is_empty() {
+        "1.1.1.1, 8.8.8.8".to_string()
+    } else {
+        dns_list.join(", ")
+    };
     println!(
-        "  • Curl test:     curl -x socks5h://{} http://httpbin.org/ip",
-        proxy_listen
+        "  {}DNS{}        {} {}(tunneled){}",
+        DIM, RESET, dns_display, DIM, RESET
     );
-    println!("─────────────────────────────────────────────────────────────────");
-    println!("Streaming active... Press Ctrl+C to disconnect and close port.\n");
+    println!(
+        "  {}Proxy{}      {} {}(SOCKS5 / HTTP){}",
+        DIM, RESET, info.proxy_listen, DIM, RESET
+    );
+    if info.reconnect > 0 {
+        println!(
+            "  {}Reconnect{}  up to {} retries ({}s delay)",
+            DIM, RESET, info.reconnect, info.reconnect_delay
+        );
+    }
+    println!("\n{}Press Ctrl+C to disconnect.{}", DIM, RESET);
 }
 
 pub fn prompt_server_selection(servers: &[SSTPServer]) -> Option<SSTPServer> {
     print!(
-        "\n{}Enter server number to connect (1-{}), or 'q' to cancel:{} ",
+        "\n{}Select server [1-{}] (q to cancel):{} ",
         YELLOW,
         servers.len(),
         RESET
@@ -180,8 +220,22 @@ pub fn prompt_server_selection(servers: &[SSTPServer]) -> Option<SSTPServer> {
         }
     }
 
-    println!("{}Invalid choice.{}", RED, RESET);
+    eprintln!("{}error: invalid selection{}", RED, RESET);
     None
+}
+
+pub fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut chars = s.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        let shortened: String = prefix.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{}…", shortened)
+    } else {
+        prefix
+    }
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -193,5 +247,40 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
     } else {
         format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+pub fn format_duration(secs: u64) -> String {
+    let hours = secs / 3600;
+    let minutes = (secs % 3600) / 60;
+    let seconds = secs % 60;
+    format!("{:02}:{:02}:{:02}", hours, minutes, seconds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_truncate_chars_unicode_safe() {
+        assert_eq!(truncate_chars("Japan", 14), "Japan");
+        assert_eq!(truncate_chars("Côte d'Ivoire Republic", 14), "Côte d'Ivoire…");
+        assert_eq!(truncate_chars("ایران و جهان بزرگ", 6), "ایران…");
+        assert_eq!(truncate_chars("abc", 3), "abc");
+        assert_eq!(truncate_chars("abcd", 3), "ab…");
+    }
+
+    #[test]
+    fn test_format_bytes() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2.0 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
+    }
+
+    #[test]
+    fn test_format_duration() {
+        assert_eq!(format_duration(0), "00:00:00");
+        assert_eq!(format_duration(65), "00:01:05");
+        assert_eq!(format_duration(3661), "01:01:01");
     }
 }

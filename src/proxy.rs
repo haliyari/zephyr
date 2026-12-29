@@ -39,6 +39,7 @@ pub async fn run_dual_proxy(
             res = listener.accept() => {
                 match res {
                     Ok((client, _)) => {
+                        let _ = client.set_nodelay(true);
                         let stack_clone = UserspaceStackHandle { cmd_tx: stack.cmd_tx.clone() };
                         let m = metrics.clone();
                         tokio::spawn(async move {
@@ -113,8 +114,9 @@ async fn handle_socks5(
             client.read_exact(&mut port_bytes).await?;
             let port = u16::from_be_bytes(port_bytes);
 
-            let resolved = match tokio::net::lookup_host((domain.as_str(), port)).await {
-                Ok(mut addrs) => addrs.next(),
+            // Resolve domain remotely through the encrypted SSTP tunnel (zero local DNS leak)
+            let resolved = match stack.resolve_ipv4(&domain).await {
+                Ok(ip) => Some(SocketAddr::from((ip, port))),
                 Err(_) => None,
             };
 
@@ -171,17 +173,17 @@ async fn handle_http(
     let target = parts[1];
 
     if method == "CONNECT" {
-        let lookup = target;
-        let dest = if let Ok(mut addrs) = tokio::net::lookup_host(lookup).await {
-            if let Some(a) = addrs.next() {
-                a
-            } else {
+        let (host, port) = if let Some((h, p_str)) = target.rsplit_once(':') {
+            (h.trim_matches(['[', ']']), p_str.parse::<u16>().unwrap_or(443))
+        } else {
+            (target, 443)
+        };
+        let dest = match stack.resolve_ipv4(host).await {
+            Ok(ip) => SocketAddr::from((ip, port)),
+            Err(_) => {
                 client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await?;
                 return Ok(());
             }
-        } else {
-            client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await?;
-            return Ok(());
         };
 
         let stream = match tokio::time::timeout(std::time::Duration::from_secs(12), stack.dial(dest)).await {
@@ -203,41 +205,66 @@ async fn handle_http(
 
 async fn pipe_proxy(
     mut client: TcpStream,
-    mut stream: crate::stack::ProxyStream,
+    stream: crate::stack::ProxyStream,
     metrics: Arc<ProxyMetrics>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (mut client_read, mut client_write) = client.split();
+    let crate::stack::ProxyStream {
+        tx: stream_tx,
+        rx: mut stream_rx,
+        wake,
+    } = stream;
 
     let m1 = metrics.clone();
+    let wake_up = wake.clone();
     let to_stack = async move {
-        let mut buf = vec![0u8; 8192];
+        let mut buf = vec![0u8; 32 * 1024];
         loop {
             match client_read.read(&mut buf).await {
                 Ok(0) => break,
                 Ok(n) => {
                     m1.bytes_sent.fetch_add(n as u64, Ordering::Relaxed);
-                    if stream.tx.send(buf[..n].to_vec()).await.is_err() {
+                    if stream_tx.send(buf[..n].to_vec()).await.is_err() {
                         break;
                     }
+                    wake_up.notify_one();
                 }
                 Err(_) => break,
             }
         }
+        // Dropping `stream_tx` notifies the smoltcp stack to half-close the socket
+        // once all buffered upload data has been transmitted.
+        drop(stream_tx);
+        wake_up.notify_one();
     };
 
     let m2 = metrics.clone();
+    let wake_down = wake;
     let to_client = async move {
-        while let Some(chunk) = stream.rx.recv().await {
+        while let Some(chunk) = stream_rx.recv().await {
+            if stream_rx.len() >= 64 {
+                wake_down.notify_one();
+            }
             m2.bytes_recv.fetch_add(chunk.len() as u64, Ordering::Relaxed);
             if client_write.write_all(&chunk).await.is_err() {
                 break;
             }
         }
+        wake_down.notify_one();
+        let _ = client_write.shutdown().await;
     };
 
+    tokio::pin!(to_stack);
+    tokio::pin!(to_client);
+
+    // Preserve TCP half-close: if the client stops writing first (`to_stack` ends),
+    // keep forwarding remote response bytes (`to_client`) until remote closes.
+    // If remote closes first (`to_client` ends), we can finish cleanly.
     tokio::select! {
-        _ = to_stack => {}
-        _ = to_client => {}
+        _ = &mut to_stack => {
+            to_client.await;
+        }
+        _ = &mut to_client => {}
     }
 
     Ok(())

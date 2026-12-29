@@ -118,7 +118,7 @@ curl -fsSL https://raw.githubusercontent.com/haliyari/zephyr/main/zephyr.sh -o z
 
 ### Building from Source
 
-Ensure standard Rust (1.80+) is installed:
+Ensure standard Rust (1.91+) is installed:
 ```bash
 cargo build --release
 ```
@@ -150,13 +150,24 @@ Displays a live table of tested servers and lets you choose by number:
 zephyr connect
 ```
 
-### Custom Endpoint Connect
+### Custom Endpoint & Full MS-SSTP Options
 
-Connect to a specific server by index, IP, or DDNS hostname:
+Connect to VPNGate, SoftEther (`--hub` / `user@HUB`), MikroTik, `accel-ppp`, or Windows RRAS (`DOMAIN\user`) with full MS-SSTP options (`EAP-TLS` via `--client-cert`/`--client-key`, `EAP-MSCHAPv2`, `MS-CHAPv2`, `CHAP-MD5`, `PAP`, custom TLS SNI & separate `--http-host`, `--no-tls`, certificate verification / custom CA PEM, custom MTU, static IPv4, tunneled DNS override, dual SSTP+LCP keepalive, and auto-reconnect):
 ```bash
 zephyr connect 1
 zephyr connect public-vpn-257.opengw.net:443
-zephyr connect 219.100.37.217:443
+zephyr connect vpn.example.com:443 --hub VPN --username myuser --password mypass --auth eap --verify-cert
+zephyr connect vpn.example.com:443 --auth eap-tls --client-cert client.pem --client-key client.key --ca-cert ca.pem
+ZEPHYR_PASSWORD=mypass zephyr connect 1.2.3.4:443 --sni cdn.example.com --http-host vpn.example.com --dns 1.1.1.1 --reconnect 5
+```
+
+### Upstream Proxy Chaining (`--upstream` / `-u`)
+
+Route server list refreshes, reachability checks, and the outer MS-SSTP TLS tunnel through an upstream `socks5://`, `socks5h://`, or `http://` proxy (with optional `username:password` authentication):
+```bash
+zephyr connect --auto --upstream "socks5://user:pass@185.121.131.11:443"
+zephyr check --limit 10 --upstream "socks5h://127.0.0.1:1080"
+zephyr connect --upstream "http://user:pass@127.0.0.1:8080"
 ```
 
 ---

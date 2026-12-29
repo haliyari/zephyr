@@ -89,7 +89,7 @@ def parse_servers(csv_text):
         if len(parts) < 15:
             continue
 
-        port = parse_ovpn_tcp_port(parts[14])
+        port = parse_ovpn_tcp_port(parts[-1])
         if port:
             hostname = parts[0]
             servers.append({

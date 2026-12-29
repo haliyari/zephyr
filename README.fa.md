@@ -73,6 +73,10 @@ zephyr connect
 
 # اتصال به یک سرور خاص
 zephyr connect public-vpn-257.opengw.net:443
+
+# اتصال از طریق پراکسی بالادستی (SOCKS5 / HTTP با پشتیبانی از احراز هویت)
+zephyr connect --auto --upstream "socks5://user:pass@127.0.0.1:1080"
+zephyr check --limit 10 --upstream "http://user:pass@proxy.example.com:8080"
 ```
 
 ---

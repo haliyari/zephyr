@@ -11,3 +11,5 @@ servers.json
 .DS_Store
 *.swp
 *.bak
+__pycache__/
+*.pyc
